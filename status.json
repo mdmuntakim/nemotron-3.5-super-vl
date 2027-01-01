@@ -1,8 +1,16 @@
 {
-  "step": 0,
-  "loss": null,
-  "val_loss": null,
+  "step": 94,
+  "loss": 0.0196,
+  "val_loss": 0.0496,
   "loop_count": 0,
-  "timestamp": "2027-01-01T00:00:00+00:00",
-  "note": "Initialized nemotron-3.5-super-vl; waiting for first GitHub Actions training loop."
+  "tokens_this_loop": 48128,
+  "avg_tok_per_s": 789.5,
+  "elapsed_s": 61.0,
+  "total_params": 29807424,
+  "active_params_per_token": 15209280,
+  "tbin_size_mb": 16.255,
+  "tbin_crc32c": "3ffcad94",
+  "has_vision": true,
+  "stopped_by_signal": true,
+  "timestamp": "2027-01-01T05:53:02.435826+00:00"
 }

@@ -33,7 +33,21 @@ jobs:
           python - << 'EOF'
           import datetime, json, numpy as np
           from infer_tbin import TbinNemotronVLRunner
-          from dataset import _render_image
+
+          COLORS = ["red", "green", "blue"]
+          def render_image(size, color, shape):
+              img = np.zeros((3, size, size), dtype=np.float32)
+              ch = COLORS.index(color)
+              if shape == "square":
+                  img[ch, size // 4 : (3 * size) // 4, size // 4 : (3 * size) // 4] = 1.0
+              elif shape == "bar":
+                  img[ch, size // 3 : (2 * size) // 3, :] = 1.0
+              else:
+                  img[ch, :6, :] = 1.0
+                  img[ch, -6:, :] = 1.0
+                  img[ch, :, :6] = 1.0
+                  img[ch, :, -6:] = 1.0
+              return img
 
           runner = TbinNemotronVLRunner("nemotron-3.5-super-vl.tbin", verify_crc=True)
           size = runner.cfg["vision_img_size"]
@@ -84,7 +98,7 @@ jobs:
           md.append("## Image + Text Multimodal Prompts (ViT + 2x2 Spatial Merge)")
           md.append("")
           for label, color, shape in vl_tests:
-              img = _render_image(size, color, shape)
+              img = render_image(size, color, shape)
               prompt = "User: What color and shape are in the image?\nAssistant:"
               expected = f"A {color} {shape}."
               out, n, ms, tps = runner.generate(prompt, image=img, max_tokens=24, temperature=0.0)

@@ -1,0 +1,68 @@
+name: Build Kaden Mini Qwen3.5-4B Sharded Q4_0 .tbin & Hard Eval
+
+on:
+  workflow_dispatch:
+    inputs:
+      skip_eval:
+        description: "Skip 10-question CPU eval (faster build)"
+        required: false
+        default: "false"
+
+permissions:
+  contents: write
+
+jobs:
+  build-qwen35-4b-tbin:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    env:
+      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      RELEASE_TAG: kaden-mini-qwen35-4b
+
+    steps:
+      - name: Free disk space for 4B model download
+        run: |
+          df -h
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL || true
+          df -h
+
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.11
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install dependencies
+        run: |
+          pip install --upgrade pip
+          pip install --index-url https://download.pytorch.org/whl/cpu torch
+          pip install -U transformers accelerate numpy safetensors
+
+      - name: Build sharded Q4_0 .tbin with embedded prompt & run hard eval
+        run: |
+          EXTRA=""
+          if [ "${{ github.event.inputs.skip_eval }}" = "true" ]; then
+            EXTRA="--skip-eval"
+          fi
+          python build_qwen35_4b_tbin.py --base-model Qwen/Qwen3.5-4B --out-prefix kaden-mini-qwen35-4b-q4 --max-new-tokens 256 $EXTRA
+          ls -lh kaden-mini-qwen35-4b-q4* eval_qwen35_4b_report.*
+
+      - name: Upload sharded .tbin parts to GitHub Release
+        run: |
+          if ! gh release view "$RELEASE_TAG" >/dev/null 2>&1; then
+            gh release create "$RELEASE_TAG" \
+              --title "Kaden Mini Qwen3.5-4B (Sharded Q4_0 .tbin, Embedded Prompt)" \
+              --notes "Sharded Q4_0 .tbin v1.1 export of Qwen/Qwen3.5-4B (Apache-2.0) — NOT GGUF. System prompt embedded directly inside every .tbin metadata header."
+          fi
+          gh release upload "$RELEASE_TAG" kaden-mini-qwen35-4b-q4.part*.tbin kaden-mini-qwen35-4b-q4.index.json eval_qwen35_4b_report.md --clobber
+
+      - name: Commit eval report (rebase-safe)
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add eval_qwen35_4b_report.json eval_qwen35_4b_report.md
+          git commit -m "Add Kaden Mini Qwen3.5-4B sharded Q4_0 .tbin build & eval report [skip ci]" || echo "No changes"
+          git pull --rebase origin main
+          git push origin HEAD:main

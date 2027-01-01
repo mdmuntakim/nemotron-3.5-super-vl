@@ -1,0 +1,8 @@
+{
+  "step": 0,
+  "loss": null,
+  "val_loss": null,
+  "loop_count": 0,
+  "timestamp": "2027-01-01T00:00:00+00:00",
+  "note": "Initialized nemotron-3.5-super-vl; waiting for first GitHub Actions training loop."
+}

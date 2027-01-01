@@ -1,0 +1,139 @@
+name: Chained Nemotron 3.5 Super VL Train & Build .tbin
+
+on:
+  workflow_dispatch:
+    inputs:
+      resume_from_release:
+        description: "Resume checkpoint from latest-checkpoint release"
+        required: false
+        default: "true"
+        type: string
+      loop_count:
+        description: "Current loop counter"
+        required: false
+        default: "0"
+        type: string
+      max_minutes:
+        description: "Training timeout in minutes (350 for full loop, smaller for smoke test)"
+        required: false
+        default: "350"
+        type: string
+      auto_chain:
+        description: "Trigger next loop automatically using PAT_TOKEN"
+        required: false
+        default: "true"
+        type: string
+  schedule:
+    - cron: "50 */5 * * *"
+
+permissions:
+  contents: write
+  actions: write
+
+concurrency:
+  group: nemotron-35-vl-train-loop
+  cancel-in-progress: false
+
+jobs:
+  train-and-export:
+    runs-on: ubuntu-latest
+    timeout-minutes: 360
+    env:
+      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      RELEASE_TAG: latest-checkpoint
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.11
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: pip
+
+      - name: Install dependencies (CPU PyTorch + NumPy)
+        run: |
+          pip install --upgrade pip
+          pip install --index-url https://download.pytorch.org/whl/cpu torch
+          pip install numpy
+
+      - name: Download latest checkpoint & .tbin from release
+        run: |
+          RESUME="${{ github.event.inputs.resume_from_release || 'true' }}"
+          if [ "$RESUME" = "true" ]; then
+            gh release download "$RELEASE_TAG" -p "checkpoint.pt" -p "nemotron-3.5-super-vl.tbin" --clobber || echo "No prior checkpoint found; starting fresh."
+          fi
+          ls -lh checkpoint.pt nemotron-3.5-super-vl.tbin 2>/dev/null || true
+
+      - name: Train Nemotron 3.5 Super VL with SIGTERM safety wrapper & export .tbin
+        run: |
+          LOOP="${{ github.event.inputs.loop_count || '0' }}"
+          MAX_MIN="${{ github.event.inputs.max_minutes || '350' }}"
+          RESUME_ARG=""
+          if [ -f checkpoint.pt ]; then
+            RESUME_ARG="--resume checkpoint.pt"
+          fi
+          set +e
+          timeout -s SIGTERM "${MAX_MIN}m" python train.py \
+            $RESUME_ARG \
+            --ckpt-out checkpoint.pt \
+            --tbin-out nemotron-3.5-super-vl.tbin \
+            --status-out status.json \
+            --loop-count "$LOOP" \
+            --save-interval-sec 900
+          RC=$?
+          set -e
+          echo "train.py exit code: $RC"
+          if [ ! -f nemotron-3.5-super-vl.tbin ] && [ -f checkpoint.pt ]; then
+            python export_tbin.py --ckpt checkpoint.pt --out nemotron-3.5-super-vl.tbin
+          fi
+          ls -lh checkpoint.pt nemotron-3.5-super-vl.tbin status.json
+
+      - name: Verify text & image+text .tbin inference via standalone CLI
+        run: |
+          python infer_tbin.py --tbin nemotron-3.5-super-vl.tbin --verify
+
+      - name: Upload checkpoint & .tbin to rolling release
+        run: |
+          if ! gh release view "$RELEASE_TAG" >/dev/null 2>&1; then
+            gh release create "$RELEASE_TAG" \
+              --title "Latest Nemotron 3.5 Super VL Checkpoint & .tbin" \
+              --notes "Rolling release holding the latest checkpoint.pt and nemotron-3.5-super-vl.tbin."
+          fi
+          gh release upload "$RELEASE_TAG" checkpoint.pt nemotron-3.5-super-vl.tbin --clobber
+
+      - name: Commit lightweight status.json log
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add status.json
+          if git diff --cached --quiet; then
+            echo "No status.json changes."
+          else
+            git commit -m "Update status.json after training loop [skip ci]"
+            git push origin HEAD:main
+          fi
+
+      - name: Chain next training loop automatically
+        if: always()
+        env:
+          PAT_TOKEN: ${{ secrets.PAT_TOKEN }}
+        run: |
+          AUTO_CHAIN="${{ github.event.inputs.auto_chain || 'true' }}"
+          CUR_LOOP="${{ github.event.inputs.loop_count || '0' }}"
+          NEXT_LOOP=$((CUR_LOOP + 1))
+          if [ "$AUTO_CHAIN" != "true" ]; then
+            echo "auto_chain=$AUTO_CHAIN; skipping recursive dispatch."
+            exit 0
+          fi
+          if [ -z "$PAT_TOKEN" ]; then
+            echo "PAT_TOKEN secret is not configured; cannot dispatch next loop automatically."
+            echo "Add a Personal Access Token (repo + workflow scope) as repository secret PAT_TOKEN."
+            exit 0
+          fi
+          GH_TOKEN="$PAT_TOKEN" gh workflow run train_and_build_tbin.yml \
+            -f resume_from_release=true \
+            -f loop_count="$NEXT_LOOP" \
+            -f max_minutes=350 \
+            -f auto_chain=true

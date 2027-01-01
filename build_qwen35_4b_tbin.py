@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import argparse
 import datetime
+import gc
 import hashlib
 import json
 import os
@@ -19,7 +20,7 @@ from typing import Dict, List
 import torch
 from transformers import AutoModelForCausalLM, AutoTokenizer
 
-from qlora_qwen35_coder import GENERATION_DEFAULTS, SYSTEM_PROMPT
+from kaden_prompt import GENERATION_DEFAULTS, SYSTEM_PROMPT, SYSTEM_PROMPT_SHA256
 from tbin_format import DTYPE_F32, DTYPE_Q4_0, Q4_BLOCK_SIZE, TBIN_MAGIC, TBIN_VERSION, crc32c, quantize_q4_0
 
 MAX_SHARD_BYTES = int(1.85 * 1024 * 1024 * 1024)
@@ -48,18 +49,20 @@ def read_tbin_meta(path: str) -> Dict:
     return json.loads(meta_bytes.decode("utf-8"))
 
 
-def export_sharded_tbin(model, out_prefix: str, base_model_id: str) -> List[Dict]:
+def export_sharded_tbin(model, out_prefix: str, base_model_id: str) -> tuple[List[Dict], int]:
     shard_idx = 0
     manifest: List[Dict] = []
-    payload: List[bytes] = []
     cur_bytes = 0
     shards: List[Dict] = []
     total_params = 0
-    prompt_sha256 = hashlib.sha256(SYSTEM_PROMPT.encode("utf-8")).hexdigest()
+    tmp_path = f"{out_prefix}.payload.tmp"
+    pf = open(tmp_path, "wb")
 
     def flush():
-        nonlocal shard_idx, manifest, payload, cur_bytes
+        nonlocal shard_idx, manifest, cur_bytes, pf
+        pf.close()
         if not manifest:
+            os.remove(tmp_path)
             return
         path = f"{out_prefix}.part{shard_idx:02d}.tbin"
         meta = {
@@ -70,19 +73,26 @@ def export_sharded_tbin(model, out_prefix: str, base_model_id: str) -> List[Dict
             "quant": "q4_0",
             "shard_index": shard_idx,
             "system_prompt": SYSTEM_PROMPT,
-            "system_prompt_sha256": prompt_sha256,
+            "system_prompt_sha256": SYSTEM_PROMPT_SHA256,
             "generation_defaults": GENERATION_DEFAULTS,
             "exported_at_utc": datetime.datetime.now(datetime.timezone.utc).isoformat(),
             "tensors": manifest,
         }
         meta_bytes = json.dumps(meta, separators=(",", ":")).encode("utf-8")
-        body = meta_bytes + b"".join(payload)
-        checksum = crc32c(body)
-        header = struct.pack("<4sHHIII", TBIN_MAGIC, TBIN_VERSION, 0, len(meta_bytes), len(manifest), checksum)
-        with open(path, "wb") as f:
-            f.write(header)
-            f.write(body)
-        size_bytes = len(header) + len(body)
+        meta_crc = crc32c(meta_bytes)
+        header = struct.pack("<4sHHIII", TBIN_MAGIC, TBIN_VERSION, 0, len(meta_bytes), len(manifest), meta_crc)
+        with open(path, "wb") as out_f:
+            out_f.write(header)
+            out_f.write(meta_bytes)
+            with open(tmp_path, "rb") as rf:
+                while True:
+                    chunk = rf.read(16 * 1024 * 1024)
+                    if not chunk:
+                        break
+                    out_f.write(chunk)
+        os.remove(tmp_path)
+
+        size_bytes = os.path.getsize(path)
         shards.append(
             {
                 "path": path,
@@ -90,15 +100,15 @@ def export_sharded_tbin(model, out_prefix: str, base_model_id: str) -> List[Dict
                 "size_mb": round(size_bytes / (1024 * 1024), 2),
                 "size_gib": round(size_bytes / (1024 ** 3), 3),
                 "n_tensors": len(manifest),
-                "crc32c": f"{checksum:08x}",
+                "meta_crc32c": f"{meta_crc:08x}",
                 "under_2gb": size_bytes < 2 * 1024 * 1024 * 1024,
             }
         )
-        print(f"wrote {path} ({size_bytes / (1024**3):.3f} GiB, {len(manifest)} tensors, crc32c={checksum:08x})", flush=True)
+        print(f"wrote {path} ({size_bytes / (1024**3):.3f} GiB, {len(manifest)} tensors, meta_crc32c={meta_crc:08x})", flush=True)
         shard_idx += 1
         manifest = []
-        payload = []
         cur_bytes = 0
+        pf = open(tmp_path, "wb")
 
     for name, param in model.state_dict().items():
         total_params += int(param.numel())
@@ -110,15 +120,20 @@ def export_sharded_tbin(model, out_prefix: str, base_model_id: str) -> List[Dict
         else:
             blob = arr.tobytes()
             dtype_code = DTYPE_F32
-        if payload and (cur_bytes + len(blob) > MAX_SHARD_BYTES):
+        if manifest and (cur_bytes + len(blob) > MAX_SHARD_BYTES):
             flush()
+        pf.write(blob)
         manifest.append(
             {"name": name, "dtype": dtype_code, "shape": list(arr.shape), "offset": cur_bytes, "length": len(blob)}
         )
-        payload.append(blob)
         cur_bytes += len(blob)
 
     flush()
+    if pf and not pf.closed:
+        pf.close()
+    if os.path.exists(tmp_path):
+        os.remove(tmp_path)
+
     index = {
         "model_name": "Kaden Mini (Qwen3.5-4B)",
         "base_model": base_model_id,
@@ -127,13 +142,13 @@ def export_sharded_tbin(model, out_prefix: str, base_model_id: str) -> List[Dict
         "total_params": total_params,
         "total_size_gib": round(sum(s["size_bytes"] for s in shards) / (1024 ** 3), 3),
         "system_prompt_embedded_in_tbin": True,
-        "system_prompt_sha256": prompt_sha256,
+        "system_prompt_sha256": SYSTEM_PROMPT_SHA256,
         "generation_defaults": GENERATION_DEFAULTS,
         "shards": shards,
     }
     with open(f"{out_prefix}.index.json", "w", encoding="utf-8") as f:
         json.dump(index, f, indent=2)
-    return shards, total_params, prompt_sha256
+    return shards, total_params
 
 
 def run_eval(model, tokenizer, embedded_prompt: str, max_new_tokens: int) -> List[Dict]:
@@ -194,16 +209,19 @@ def main() -> None:
         trust_remote_code=True,
     )
 
-    shards, total_params, prompt_sha256 = export_sharded_tbin(model, args.out_prefix, args.base_model)
+    shards, total_params = export_sharded_tbin(model, args.out_prefix, args.base_model)
     first_meta = read_tbin_meta(shards[0]["path"])
     embedded_prompt = first_meta["system_prompt"]
     verified_sha = hashlib.sha256(embedded_prompt.encode("utf-8")).hexdigest()
-    assert verified_sha == prompt_sha256, "Embedded system_prompt SHA256 mismatch!"
+    assert verified_sha == SYSTEM_PROMPT_SHA256, "Embedded system_prompt SHA256 mismatch!"
     print(f"Verified embedded system_prompt read back from {shards[0]['path']} (sha256={verified_sha[:12]})", flush=True)
 
     results = []
     if not args.skip_eval:
         results = run_eval(model, tokenizer, embedded_prompt, args.max_new_tokens)
+
+    del model
+    gc.collect()
 
     report = {
         "model_name": "Kaden Mini (Qwen3.5-4B)",
@@ -231,7 +249,7 @@ def main() -> None:
     for s in shards:
         lines.append(
             f"- `{s['path']}` — **`{s['size_gib']} GiB` / `{s['size_mb']} MB`** "
-            f"(under 2 GB: `{s['under_2gb']}`, tensors: `{s['n_tensors']}`, crc32c: `{s['crc32c']}`)"
+            f"(under 2 GB: `{s['under_2gb']}`, tensors: `{s['n_tensors']}`, meta_crc32c: `{s['meta_crc32c']}`)"
         )
     if results:
         lines.extend(["", "## 10 Hard Questions (Loaded Prompt Directly from `part00.tbin`)"])

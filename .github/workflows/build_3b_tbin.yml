@@ -1,0 +1,53 @@
+name: Build Kaden Mini 3B Q4_0 .tbin (<2 GB) & Hard Eval
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-3b-tbin:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    env:
+      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      RELEASE_TAG: kaden-mini-3b
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.11
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Check disk & install dependencies
+        run: |
+          df -h
+          pip install --upgrade pip
+          pip install --index-url https://download.pytorch.org/whl/cpu torch
+          pip install transformers accelerate numpy
+
+      - name: Build single-file <2 GB Q4_0 .tbin & run 10 hard questions
+        run: |
+          python build_3b_tbin.py --base-model Qwen/Qwen2.5-3B-Instruct --out kaden-mini-3b-q4.tbin
+          ls -lh kaden-mini-3b-q4.tbin eval_3b_report.*
+
+      - name: Upload kaden-mini-3b-q4.tbin to GitHub Release
+        run: |
+          if ! gh release view "$RELEASE_TAG" >/dev/null 2>&1; then
+            gh release create "$RELEASE_TAG" \
+              --title "Kaden Mini 3B (Q4_0 .tbin, <2 GB)" \
+              --notes "Single-file Q4_0 .tbin v1.1 export of Qwen/Qwen2.5-3B-Instruct (Apache-2.0) — NOT GGUF."
+          fi
+          gh release upload "$RELEASE_TAG" kaden-mini-3b-q4.tbin eval_3b_report.md --clobber
+
+      - name: Commit eval_3b_report files
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add eval_3b_report.json eval_3b_report.md
+          git commit -m "Add Kaden Mini 3B Q4_0 .tbin build & hard Q&A eval report [skip ci]" || echo "No changes"
+          git push origin HEAD:main

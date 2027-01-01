@@ -1,0 +1,120 @@
+name: Test Nemotron 3.5 Super VL .tbin
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  test-tbin:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.11
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install NumPy (no PyTorch needed)
+        run: pip install numpy
+
+      - name: Download nemotron-3.5-super-vl.tbin from latest-checkpoint
+        run: gh release download latest-checkpoint -p "nemotron-3.5-super-vl.tbin" --clobber
+
+      - name: Run text-only and multimodal image+text tests
+        run: |
+          python - << 'EOF'
+          import datetime, json, numpy as np
+          from infer_tbin import TbinNemotronVLRunner
+          from dataset import _render_image
+
+          runner = TbinNemotronVLRunner("nemotron-3.5-super-vl.tbin", verify_crc=True)
+          size = runner.cfg["vision_img_size"]
+
+          text_prompts = [
+              ("Identity", "User: Who are you?\nAssistant:"),
+              ("Mamba-2", "User: Explain what Mamba-2 is.\nAssistant:"),
+              ("GQA", "User: What is Grouped-Query Attention?\nAssistant:"),
+              ("MoE", "User: What is Mixture-of-Experts?\nAssistant:"),
+          ]
+
+          vl_tests = [
+              ("Red square", "red", "square"),
+              ("Green bar", "green", "bar"),
+              ("Blue border", "blue", "border"),
+          ]
+
+          report = {
+              "timestamp_utc": datetime.datetime.now(datetime.timezone.utc).isoformat(),
+              "step": runner.meta.get("step"),
+              "loss": runner.meta.get("loss"),
+              "val_loss": runner.meta.get("val_loss"),
+              "vision_flag_set": runner.meta.get("vision_flag_set"),
+              "load_ms": round(runner.load_ms, 2),
+              "text_results": [],
+              "vision_results": [],
+          }
+
+          md = [
+              "# Nemotron 3.5 Super VL `.tbin` Test Report",
+              "",
+              f"- Checkpoint Step: `{report['step']}` | Loss: `{report['loss']}` | Val Loss: `{report['val_loss']}`",
+              f"- Vision Flag Set: `{report['vision_flag_set']}` | Load Time (CRC32C verified): `{report['load_ms']} ms`",
+              "",
+              "## Text-Only Prompts (Pure NumPy)",
+              "",
+          ]
+
+          for label, prompt in text_prompts:
+              out, n, ms, tps = runner.generate(prompt, image=None, max_tokens=64, temperature=0.0)
+              row = {"label": label, "prompt": prompt, "output": out, "tokens": n, "ms": round(ms, 1), "tok_per_s": round(tps, 2)}
+              report["text_results"].append(row)
+              md.append(f"### {label}")
+              md.append(f"- Output: `{out.strip()}`")
+              md.append(f"- Speed: `{n}` tok in `{ms:.1f} ms` (`{tps:.2f} tok/s`)")
+              md.append("")
+
+          md.append("## Image + Text Multimodal Prompts (ViT + 2x2 Spatial Merge)")
+          md.append("")
+          for label, color, shape in vl_tests:
+              img = _render_image(size, color, shape)
+              prompt = "User: What color and shape are in the image?\nAssistant:"
+              expected = f"A {color} {shape}."
+              out, n, ms, tps = runner.generate(prompt, image=img, max_tokens=24, temperature=0.0)
+              match = (color in out.lower()) and (shape in out.lower())
+              row = {
+                  "label": label,
+                  "expected": expected,
+                  "output": out,
+                  "correct": match,
+                  "tokens": n,
+                  "ms": round(ms, 1),
+                  "tok_per_s": round(tps, 2),
+              }
+              report["vision_results"].append(row)
+              md.append(f"### {label} (expected: `{expected}`)")
+              md.append(f"- Output: `{out.strip()}` | Match: **`{'PASS' if match else 'FAIL'}`**")
+              md.append(f"- Speed: `{n}` tok in `{ms:.1f} ms` (`{tps:.2f} tok/s`)")
+              md.append("")
+
+          with open("eval_report.json", "w", encoding="utf-8") as f:
+              json.dump(report, f, indent=2)
+          with open("eval_report.md", "w", encoding="utf-8") as f:
+              f.write("\n".join(md) + "\n")
+          print("\n".join(md))
+          EOF
+
+      - name: Commit eval_report files
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add eval_report.json eval_report.md
+          git commit -m "Update eval_report from .tbin test run [skip ci]" || echo "No changes"
+          git push origin HEAD:main

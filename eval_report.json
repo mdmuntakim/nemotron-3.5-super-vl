@@ -1,0 +1,71 @@
+{
+  "timestamp_utc": "2027-01-01T05:57:59.485925+00:00",
+  "step": 94,
+  "loss": 0.01956133544445038,
+  "val_loss": 0.04958977084606886,
+  "vision_flag_set": true,
+  "load_ms": 1220.44,
+  "text_results": [
+    {
+      "label": "Identity",
+      "prompt": "User: Who are you?\nAssistant:",
+      "output": " I am Nemotron 3.5 Super VL Mini, a hybrid Mamba-2, GQA, sparse ",
+      "tokens": 64,
+      "ms": 940.5,
+      "tok_per_s": 68.05
+    },
+    {
+      "label": "Mamba-2",
+      "prompt": "User: Explain what Mamba-2 is.\nAssistant:",
+      "output": " Mamba-2 is a selective state-space sequence layer that processe",
+      "tokens": 64,
+      "ms": 968.0,
+      "tok_per_s": 66.11
+    },
+    {
+      "label": "GQA",
+      "prompt": "User: What is Grouped-Query Attention?\nAssistant:",
+      "output": " GQA shares key and value heads across multiple query heads to r",
+      "tokens": 64,
+      "ms": 1011.3,
+      "tok_per_s": 63.29
+    },
+    {
+      "label": "MoE",
+      "prompt": "User: What is Mixture-of-Experts?\nAssistant:",
+      "output": " MoE routes each token to a small subset of specialized FFN expe",
+      "tokens": 64,
+      "ms": 998.1,
+      "tok_per_s": 64.12
+    }
+  ],
+  "vision_results": [
+    {
+      "label": "Red square",
+      "expected": "A red square.",
+      "output": " A red square.",
+      "correct": true,
+      "tokens": 14,
+      "ms": 603.6,
+      "tok_per_s": 23.19
+    },
+    {
+      "label": "Green bar",
+      "expected": "A green bar.",
+      "output": " A green border.",
+      "correct": false,
+      "tokens": 16,
+      "ms": 630.5,
+      "tok_per_s": 25.38
+    },
+    {
+      "label": "Blue border",
+      "expected": "A blue border.",
+      "output": " A blue bar.",
+      "correct": false,
+      "tokens": 12,
+      "ms": 572.0,
+      "tok_per_s": 20.98
+    }
+  ]
+}
